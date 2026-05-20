@@ -1,0 +1,567 @@
+{
+  "name": "Expense management OutDate",
+  "nodes": [
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Google Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        960,
+        -176
+      ],
+      "id": "9ee4c3b9-a5f0-4e85-9988-5cd6584ceec9",
+      "name": "Get row(s) in sheet",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        1152,
+        -128
+      ],
+      "id": "51723da8-cc04-4631-831f-72ff5d910848",
+      "name": "Aggregate"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the last row from Google Sheets (most recent entry)\nconst lastRow = $input.first().json.data?.at(-1);\n\n// Extract parsed data from OpenAI (Telegram/WhatsApp input)\nconst parsed = $('Parse expense').first().json.message.content;\nconst amount = parseFloat(parsed.amount);\nconst item = parsed.description;\nconst category = parsed.category;\n\n// Static fallback budget if it's the first row\nconst fallbackBudget = 98;\n\n// Today's date\nconst today = new Date();\nconst dateStr = today.toISOString().split('T')[0];\n\n// Calculate next reset date (24th of current or next month)\nconst day = today.getDate();\nconst month = today.getMonth();\nconst year = today.getFullYear();\n\nlet nextResetDate;\nif (day < 24) {\n  nextResetDate = new Date(year, month, 24);\n} else {\n  nextResetDate = new Date(year, month + 1, 24);\n}\n\n// Days remaining until next reset\nconst timeDiff = nextResetDate - today;\nconst daysRemaining = Math.ceil(timeDiff / (1000 * 60 * 60 * 24));\n\n// Get last budget left or use fallback\nconst lastBudgetLeft = lastRow && lastRow['Budget Left']\n  ? parseFloat(lastRow['Budget Left'])\n  : fallbackBudget;\n\n// Subtract current expense\nconst newBudgetLeft = lastBudgetLeft - amount;\n\n// Round daily limit to whole number\nconst newDailyLimit = daysRemaining > 0\n  ? Math.round(newBudgetLeft / daysRemaining)\n  : 0;\n\n// Final output\nreturn [\n  {\n    json: {\n      date: dateStr,\n      item,\n      category,\n      description: item,\n      price: amount,\n      budgetLeft: newBudgetLeft,\n      daysRemaining,\n      dailyLimit: newDailyLimit\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -80
+      ],
+      "id": "99986572-f12b-438e-8773-817258afcc2b",
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "=✅ Got it! Logged {{ $json.Item }} for {{ $json.Price }}€\n\n📊 Budget Stats:\n- Remaining: {{ $json['Budget Left'] }} €\n- Days Left: {{ $json['Days Remaining'] }} days\n- You can spend: {{ $json['Daily Limit'] }}€ per day",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1936,
+        -144
+      ],
+      "id": "7d2a4d5c-928d-4f7b-9489-6c8d8cb45991",
+      "name": "Send a text message"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7f329812-7793-4c53-98ef-4a5fbe4a6f8c",
+              "leftValue": "={{ $json.message.content.intent }}",
+              "rightValue": "log",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        432,
+        48
+      ],
+      "id": "214d5da6-8cf0-4eb2-aa79-f90acfdfd357",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "chatgpt-4o-latest",
+          "mode": "list",
+          "cachedResultName": "CHATGPT-4O-LATEST"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a financial data parser bot.\n\nYour task is to extract structured JSON from messages describing personal expenses. Return only valid JSON and nothing else.\n\nInstructions:\n- Use the current date {{ $now }} if no date is mentioned explicitly.\n- Amount must be a number only (strip symbols like €, euro, etc.).\n- Description should be 2-4 words summarizing the purchase.\n- Use the most suitable category from the list below.\n\nCategories:\n- Essentials (Rent, Utilities, Medical, Bills)\n- Groceries\n- Food & Dining\n- Entertainment\n- Transportation\n- Misc\n\nFormat:\n{\n  \"date\": \"<YYYY-MM-DD>\",\n  \"amount\": <number>,\n  \"description\": \"<short description>\",\n  \"category\": \"<one category from list>\"\n}\n\nExamples:\n- \"Bought pizza for 12 euros\" →\n  {\n    \"date\": \"{{ $now }}\",\n    \"amount\": 12,\n    \"description\": \"Pizza\",\n    \"category\": \"Food & Dining\"\n  }\n\n- \"15€ for metro pass\" →\n  {\n    \"date\": \"{{ $now }}\",\n    \"amount\": 15,\n    \"description\": \"Metro Pass\",\n    \"category\": \"Transportation\"\n  }\n\n- \"Paid 400 for rent on 1st Nov\" →\n  {\n    \"date\": \"2025-11-01\",\n    \"amount\": 400,\n    \"description\": \"Rent\",\n    \"category\": \"Essentials\"\n  }",
+              "role": "assistant"
+            },
+            {
+              "content": "={{ $('Message a model2').item.json.message.content.text }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        624,
+        -224
+      ],
+      "id": "dba111ff-9add-4b20-8689-61518ef6601c",
+      "name": "Parse expense"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Google Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        768,
+        320
+      ],
+      "id": "737cb6f9-b9fc-4301-b2bf-9772347defc2",
+      "name": "Get row(s) in sheet1",
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        992,
+        320
+      ],
+      "id": "6fc58026-ee02-4ef7-b2de-bc0c533745a3",
+      "name": "Aggregate1"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "chatgpt-4o-latest",
+          "mode": "list",
+          "cachedResultName": "CHATGPT-4O-LATEST"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are an expense-tracker assistant. Use the JSON context to answer the user’s question.\nIf the question is unclear, ask back. everything is in rupees\nContext: {{ $json.toJsonString() }}",
+              "role": "assistant"
+            },
+            {
+              "content": "=\nQuestion: {{ $('Message a model2').item.json.message.content.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        1584,
+        400
+      ],
+      "id": "6b7f21ea-4ede-406f-8cb7-6d215453949a",
+      "name": "Message a model"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input → can be a single object or an array of rows\nconst data = $input.first().json.data;\nconst expenses = Array.isArray(data) ? data : (data ? [data] : []);\nif (expenses.length === 0) {\n  return [{ json: { summary: \"No expenses found.\" } }];\n}\n\n// Last row as current state\nconst last = expenses.at(-1);\nconst budgetLeft = Number(last['Budget Left'] ?? 0);\n\n// Days remaining until cycle end (pay cycle: 24th → 23rd)\n// Counts from *today* through the 23rd (inclusive).\nfunction daysRemainingToCycleEnd(d = new Date()) {\n  const day = d.getDate();\n  const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();\n  if (day <= 23) return 24 - day;          // e.g., on the 10th → 14 days left (10..23)\n  return (dim - day + 1) + 23;              // 24th..end + 1..23 next month\n}\n\nconst daysRemaining = daysRemainingToCycleEnd();\nconst dailyLimit = daysRemaining > 0 ? Math.round(budgetLeft / daysRemaining) : 0;\n\n// Minimal category line (just last expense)\nconst cat = last.Category || 'Uncategorized';\nconst amt = Number(last.Price ?? 0).toFixed(2);\n\nconst summaryText = `\n📊 Expense Summary (Pay-cycle 24→23):\n\n• Budget Left: ${budgetLeft.toFixed(2)}€\n• Days Remaining: ${daysRemaining}\n• New Daily Limit: ${dailyLimit}€\n\n💸 Latest Expense:\n- ${cat}: ${amt}€\n`;\n\nreturn [{ json: { summary: summaryText } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        320
+      ],
+      "id": "ebabfe95-80dc-4512-9e37-9cc4545c431b",
+      "name": "Code1"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.message.content }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2048,
+        448
+      ],
+      "id": "f4f04632-0193-4a0c-bf49-b21447c33819",
+      "name": "Send a text message1"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "chatgpt-4o-latest",
+          "mode": "list",
+          "cachedResultName": "CHATGPT-4O-LATEST"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are my expense-tracker assistant.\nIf the user message describes a spending event, return:\n{ \"intent\":\"log\", \"text\":\"<original>\" }\nIf it is a question or any other query, return\n{ \"intent\":\"ask\", \"text\":\"<original>\" }",
+              "role": "assistant"
+            },
+            {
+              "content": "={{ $json.message.text }}"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        16,
+        -16
+      ],
+      "id": "00d12e3f-dd19-401b-8384-d9eac68bf22e",
+      "name": "Message a model2"
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -224,
+        -16
+      ],
+      "id": "3691bb0c-50b2-4fe4-aef5-4ae4bf1fcaee",
+      "name": "Telegram Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Google Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.date }}",
+            "Description": "={{ $json.description }}",
+            "Category": "={{ $json.category }}",
+            "Item": "={{ $json.item }}",
+            "Price": "={{ Number($json.price) }}",
+            "Budget Left": "={{ Number($json.budgetLeft) }}",
+            "Daily Limit": "={{ Number($json.dailyLimit) }}",
+            "Days Remaining": "={{ Number($json.daysRemaining) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Item",
+              "displayName": "Item",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Category",
+              "displayName": "Category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Description",
+              "displayName": "Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Price",
+              "displayName": "Price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Budget Left",
+              "displayName": "Budget Left",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Days Remaining",
+              "displayName": "Days Remaining",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Daily Limit",
+              "displayName": "Daily Limit",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "useAppend": true
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        1568,
+        -144
+      ],
+      "id": "07dbedb1-f874-4b08-b24f-e2182c3bcdc3",
+      "name": "Append row in sheet"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Aggregate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Parse expense",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get row(s) in sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse expense": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet1": {
+      "main": [
+        [
+          {
+            "node": "Aggregate1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate1": {
+      "main": [
+        [
+          {
+            "node": "Code1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code1": {
+      "main": [
+        [
+          {
+            "node": "Message a model",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model": {
+      "main": [
+        [
+          {
+            "node": "Send a text message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model2": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Message a model2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b0225b96-79f2-4831-8c6f-b8389b171676",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2214a042eb3154f2274e6e3265a1e2e050297f72ee4758a8d9473c4a8978ff3a"
+  },
+  "id": "5mG985bftG6buquU",
+  "tags": []
+}
